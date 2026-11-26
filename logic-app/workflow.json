@@ -1,0 +1,45 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "userAssignedIdentityId": { "type": "String" }
+  },
+  "triggers": {
+    "Daily": {
+      "type": "Recurrence",
+      "recurrence": { "frequency": "Day", "interval": 1 }
+    }
+  },
+  "actions": {
+    "Get_Organization": {
+      "type": "Http",
+      "inputs": {
+        "method": "GET",
+        "uri": "https://graph.microsoft.com/v1.0/organization",
+        "authentication": {
+          "type": "ManagedServiceIdentity",
+          "identity": "@parameters('userAssignedIdentityId')",
+          "audience": "https://graph.microsoft.com"
+        }
+      },
+      "runAfter": {}
+    },
+    "Log_Result": {
+      "type": "Compose",
+      "inputs": "@body('Get_Organization')",
+      "runAfter": { "Get_Organization": ["Succeeded"] }
+    },
+    "Fail_Run": {
+      "type": "Terminate",
+      "inputs": {
+        "runStatus": "Failed",
+        "runError": {
+          "code": "GraphCallFailed",
+          "message": "Organization request failed. Inspect Get_Organization outputs and Graph permission grants."
+        }
+      },
+      "runAfter": { "Get_Organization": ["Failed", "TimedOut"] }
+    }
+  },
+  "outputs": {}
+}

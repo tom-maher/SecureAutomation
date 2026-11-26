@@ -1,0 +1,33 @@
+Please help me to achieve the following goals to build a demo/lab environment:
+
+1) Azure resources comprising the following:
+  a) a unique name comprising a common prefix, unique slug and common suffix e.g. demo-lab-<slug>-<resource>
+  b) a resource group to contain all resources (demo-lab-<slug>-rg)
+  c) a virtual network (demo-lab-<slug>-vnet) with a constrained IP range (10.0.0.0/24), a single subnet (demo-lab-<slug>-subnet), a single NSG (demo-lab-<slug>-nsg)
+  d) a Windows virtual machine (demo-lab-<slug>-vm), Standard_B2s, with a public IP. If it is possible to install the Azure and Graph PowerShell modules as part of the deployment, that's a big bonus.
+  e) an Azure automation account (demo-lab-<slug>-aut). If it is possible to install the Azure and Graph PowerShell modules as part of the deployment, that's a big bonus.
+  f) an Azure logic app (demo-lab-<slug>-lgapp).
+  g) an Azure function app (demo-lab-<slug>-fnapp). If it is possible to install the Azure and Graph PowerShell modules as part of the deployment, that's a big bonus.
+  i) enable system assigned managed idhntity for all resources deployed above
+  i) an Azure user-assigned managed identity (demo-lab-<slug>-uami) - this should additionally be assigned to all resources above
+  j) an Azure AppInsights worksapce  (demo-lab-<slug>-log) - RBAC assignments should be created to allow the user-assigned identity to write logs
+  
+2) ID configuration as follows:
+  a) Grant all managed identities (system and user) the Organization.Read.All application permission
+  b) Grant admin consent (or catch the error if the user does not have the permissions and provide instructions for out-of-band consent)
+  c) Grant all managed identities (system and user) Reader permissions on the resource group
+
+3) Code configuration the will allow applicable resources (VM, automation account, logic app & function app) to call Graph API 'https://graph.microsoft.com/v1.0/organization' as follows:
+  a) a PowerShell script that demonstrates connecting from the VM using the Graph and Azure PS modules using system and user managed identities to performm the graph API call
+  b) a PowerShell script that demonstrates connecting from the VM using native REST API authenticated via the Instance Metadata Service (IMDS) using system and user managed identities to performm the graph API call
+  c) a PowerShell script that demonstrates connecting from the automation account using Graph and Azure PS modules using system and user managed identities to performm the graph API call
+  d) a PowerShell script that demonstrates connecting from the automation account using native REST API authenticated via the Instance Metadata Service (IMDS) using system and user managed identities to performm the graph API call
+  e) a logic app (code doc) that demonstates connecting using the user-assigned managed identity to performm the graph API call
+  f) a basic PowerShell function app that demonstates connecting using the user-assigned managed identity to performm the graph API call
+In all instances (a-f), results should be logged per platform capability (e.g. Write-Host/Write-Output) as applicable.
+
+4) Create a readme that documents the following:
+  a) How to deploy (e.g. bicep, azd up, etc.)
+  b) An architectural overview (subscription, vnet, subnet, vm, aut
+
+All resource creation operations (Azure & Entra) should be idempotent
