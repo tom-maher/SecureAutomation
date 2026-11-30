@@ -28,6 +28,149 @@ foreach ($file in Get-ChildItem -Path "$root\function", "$root\logic-app" -Recur
     Get-Content $file.FullName -Raw | ConvertFrom-Json | Out-Null
 }
 
+$packageState = @{
+    Saved = @(); Fail = $false; ModulePath = $null
+}
+function Get-Service {
+    throw 'Packaging must not query local services.'
+}
+function Register-PSRepository {
+    throw 'Packaging must not register repositories.'
+}
+function Unregister-PSRepository {
+    throw 'Packaging must not unregister repositories.'
+}
+function Save-Module {
+    [CmdletBinding()]
+    param($Name, $RequiredVersion, $Repository, $Path, [switch]$Force)
+    Assert-Lab (-not $PSBoundParameters.ContainsKey('Repository')) 'Module downloads must use PowerShell repository defaults.'
+    $packageState.ModulePath = $Path
+    if ($packageState.Fail) { throw 'Simulated feed failure' }
+    $packageState.Saved += @{ Name = $Name; Version = $RequiredVersion }
+    $module = Join-Path $Path "$Name\$RequiredVersion"
+    New-Item -ItemType Directory -Path $module -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $module "$Name.psd1") -Value '@{}'
+}
+$packagePath = Join-Path ([IO.Path]::GetTempPath()) "secureautomation-test-$([guid]::NewGuid().ToString('N')).zip"
+try {
+    $packageMessages = @(& "$root\scripts\New-FunctionPackage.ps1" -SourceDirectory "$root\function" -DestinationPath $packagePath 6>&1)
+    $packageLog = $packageMessages -join "`n"
+    Assert-Lab ($packageLog.Contains($packagePath) -and $packageLog.Contains($packageState.ModulePath)) 'Packaging logs must identify destination and module staging paths.'
+    Assert-Lab ($packageLog -like '*Packaging completed*' -and $packageLog -like '*Staging cleanup finished*') 'Packaging must report completion and cleanup.'
+    $package = [IO.Compression.ZipFile]::OpenRead($packagePath)
+    try {
+        $entries = @($package.Entries.FullName)
+        Assert-Lab ($entries -contains 'host.json' -and $entries -contains 'Organization/run.ps1') 'Flex ZIP must have the function project at its root.'
+        $versions = Import-PowerShellDataFile "$root\function\requirements.psd1"
+        foreach ($name in $versions.Keys) {
+            Assert-Lab ($entries -contains "Modules/$name/$($versions[$name])/$name.psd1") 'Flex ZIP must bundle every pinned module.'
+            $saved = @($packageState.Saved | Where-Object Name -eq $name)
+            Assert-Lab ($saved.Count -eq 1 -and $saved[0].Version -eq $versions[$name]) 'Packaging must request the pinned module version.'
+            Assert-Lab ($packageLog.Contains("Downloading '$name' version '$($versions[$name])'") -and $packageLog.Contains("Saved '$name' version '$($versions[$name])'")) 'Packaging must report each pinned module before and after downloading.'
+        }
+        $hostEntry = $package.GetEntry('host.json')
+        $reader = [IO.StreamReader]::new($hostEntry.Open())
+        try { $hostConfig = $reader.ReadToEnd() | ConvertFrom-Json }
+        finally { $reader.Dispose() }
+        Assert-Lab (-not $hostConfig.managedDependency.enabled) 'Flex must not attempt managed dependency downloads.'
+    }
+    finally { $package.Dispose() }
+    Assert-Lab (-not (Test-Path (Split-Path $packageState.ModulePath -Parent))) 'Staging content must be removed after packaging.'
+    Remove-Item -LiteralPath $packagePath
+    $packageState.Fail = $true
+    $failureMessages = @()
+    Assert-LabThrows { & "$root\scripts\New-FunctionPackage.ps1" -SourceDirectory "$root\function" -DestinationPath $packagePath -InformationVariable script:failureMessages } '*Simulated feed failure*'
+    $failureLog = $failureMessages -join "`n"
+    Assert-Lab ($failureLog -like '*Staging cleanup finished*' -and $failureLog -notlike '*Packaging completed*') 'Failed packaging must report cleanup without claiming completion.'
+    Assert-Lab (-not (Test-Path $packagePath)) 'Feed failure must not create a deployment ZIP.'
+    Assert-Lab (-not (Test-Path (Split-Path $packageState.ModulePath -Parent))) 'Failed packaging must remove staging content.'
+}
+finally {
+    if (Test-Path -LiteralPath $packagePath) { Remove-Item -LiteralPath $packagePath }
+    Remove-Item Function:\Get-Service, Function:\Register-PSRepository, Function:\Unregister-PSRepository, Function:\Save-Module
+}
+
+$slugInputs = @{
+    SubscriptionId = '11111111-2222-3333-4444-555555555555'
+    TenantId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+    CallerObjectId = '12345678-1234-1234-1234-123456789abc'
+}
+$slug = Get-LabSlug @slugInputs
+Assert-Lab ($slug -ceq '8b9bbd7d2c6c') 'Slug must match the stable caller-scoped SHA-256 test vector.'
+Assert-Lab ($slug -ceq (Get-LabSlug @slugInputs)) 'Repeated calls must preserve the slug.'
+foreach ($key in @('SubscriptionId', 'TenantId', 'CallerObjectId')) {
+    $equivalent = $slugInputs.Clone()
+    $equivalent[$key] = "{$($equivalent[$key].ToUpperInvariant())}"
+    Assert-Lab ($slug -ceq (Get-LabSlug @equivalent)) 'Equivalent GUID formats and casing must produce the same slug.'
+    $different = $slugInputs.Clone()
+    $different[$key] = 'abcdefab-cdef-abcd-efab-cdefabcdefab'
+    Assert-Lab ($slug -cne (Get-LabSlug @different)) "Different $key values must produce different slugs."
+    $different[$key] = [guid]::Empty
+    Assert-LabThrows { Get-LabSlug @different } '*non-empty GUIDs*'
+}
+
+$callerState = @{ Arguments = @(); Response = @{ id = $slugInputs.CallerObjectId }; ExitCode = 0 }
+$oldExitCode = $global:LASTEXITCODE
+function az {
+    $callerState.Arguments = @($args)
+    $global:LASTEXITCODE = $callerState.ExitCode
+    if ($args[0] -eq 'account') {
+        return $callerState.Account | ConvertTo-Json
+    }
+    $callerState.Response | ConvertTo-Json
+}
+try {
+    $caller = Get-LabCallerObjectId -SubscriptionId $slugInputs.SubscriptionId -CallerType user
+    Assert-Lab ($caller -eq [guid]$slugInputs.CallerObjectId) 'User lookup must return the object ID.'
+    Assert-Lab ($callerState.Arguments -contains 'https://graph.microsoft.com/v1.0/me?$select=id') 'User lookup must query the signed-in user.'
+    Assert-Lab ($callerState.Arguments -contains $slugInputs.SubscriptionId) 'Caller lookup must use the selected subscription.'
+    $clientId = 'abcdefab-cdef-abcd-efab-cdefabcdefab'
+    $caller = Get-LabCallerObjectId -SubscriptionId $slugInputs.SubscriptionId -CallerType servicePrincipal -CallerName $clientId
+    Assert-Lab ($caller -eq [guid]$slugInputs.CallerObjectId) 'Service principal lookup must return object ID, not client ID.'
+    Assert-Lab ($callerState.Arguments -contains "https://graph.microsoft.com/v1.0/servicePrincipals(appId='$clientId')?`$select=id") 'Service principal lookup must select the caller application.'
+    foreach ($id in @($null, 'not-a-guid', [guid]::Empty.ToString())) {
+        $callerState.Response = @{ id = $id }
+        Assert-LabThrows { Get-LabCallerObjectId -SubscriptionId $slugInputs.SubscriptionId -CallerType user } '*valid object ID*'
+    }
+    Assert-LabThrows { Get-LabCallerObjectId -SubscriptionId $slugInputs.SubscriptionId -CallerType servicePrincipal -CallerName 'systemAssignedIdentity' } '*explicit stable -Slug*'
+    Assert-LabThrows { Get-LabCallerObjectId -SubscriptionId $slugInputs.SubscriptionId -CallerType unknown } '*Unsupported*'
+    $callerState.ExitCode = 1
+    Assert-LabThrows { Get-LabCallerObjectId -SubscriptionId $slugInputs.SubscriptionId -CallerType user } '*Azure CLI failed*'
+
+    $callerState.ExitCode = 0
+    $callerState.Response = @{ id = $slugInputs.CallerObjectId }
+    $callerState.Account = @{ tenantId = $slugInputs.TenantId; user = @{ type = 'user'; name = 'test-user' } }
+    foreach ($explicit in @($false, $true)) {
+        $deployInputs = @{
+            SubscriptionId = $slugInputs.SubscriptionId
+            AdminPassword = ConvertTo-SecureString 'test-only-password' -AsPlainText -Force
+            RdpSourceCidr = '0.0.0.0/0'
+            WhatIf = $true
+        }
+        $expectedSlug = $slug
+        if ($explicit) {
+            $deployInputs.Slug = 'existing123'
+            $expectedSlug = $deployInputs.Slug
+            $callerState.Account.user.type = 'unsupported'
+        }
+        $messages = @()
+        try {
+            & "$root\scripts\Deploy-Lab.ps1" @deployInputs 6>&1 | ForEach-Object { $messages += "$_" }
+            throw 'FAIL: Deployment must stop at invalid RDP CIDR before creating local files or Azure resources.'
+        }
+        catch {
+            Assert-Lab ($_.Exception.Message -like '*unrestricted*') "Unexpected deployment error: $($_.Exception.Message)"
+        }
+        Assert-Lab ($messages -contains "Lab slug: $expectedSlug") 'Deployment must use the calculated or explicitly supplied slug.'
+        $expectedCommand = if ($explicit) { 'account' } else { 'rest' }
+        Assert-Lab ($callerState.Arguments[0] -eq $expectedCommand) 'Only default slugs should require caller lookup.'
+    }
+}
+finally {
+    Remove-Item Function:\az
+    $global:LASTEXITCODE = $oldExitCode
+}
+
 $testState = @{ Requests = @(); FailGraph = $false; Grants = @(); GraphRequests = @(); FunctionResponse = $null }
 function Invoke-RestMethod {
     param($Uri, $Headers, $Method, $TimeoutSec, [switch]$NoProxy)
@@ -176,4 +319,4 @@ finally {
     $env:IDENTITY_HEADER = $oldHeader
     $env:UAMI_CLIENT_ID = $oldClient
 }
-Write-Output 'PASS: syntax, JSON, RDP selection, ARM asynchronous completion, REST/SDK identity selection, consent idempotency/pagination and Function success/failure.'
+Write-Output 'PASS: syntax, JSON, Flex module packaging/cleanup, deterministic slug, RDP selection, ARM asynchronous completion, REST/SDK identity selection, consent idempotency/pagination and Function success/failure.'

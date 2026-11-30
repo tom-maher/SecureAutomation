@@ -1,3 +1,48 @@
+function Get-LabSlug {
+    param(
+        [Parameter(Mandatory)][guid]$SubscriptionId,
+        [Parameter(Mandatory)][guid]$TenantId,
+        [Parameter(Mandatory)][guid]$CallerObjectId
+    )
+    if ($SubscriptionId -eq [guid]::Empty -or $TenantId -eq [guid]::Empty -or $CallerObjectId -eq [guid]::Empty) {
+        throw 'Slug identifiers must be non-empty GUIDs.'
+    }
+    $identifiers = @($SubscriptionId, $TenantId, $CallerObjectId) | ForEach-Object {
+        $_.ToString('D').ToLowerInvariant()
+    }
+    $seed = [Text.Encoding]::UTF8.GetBytes("demo-lab:$($identifiers -join ':')")
+    $hash = [Security.Cryptography.SHA256]::HashData($seed)
+    return [Convert]::ToHexString($hash).ToLowerInvariant().Substring(0, 12)
+}
+
+function Get-LabCallerObjectId {
+    param(
+        [Parameter(Mandatory)][guid]$SubscriptionId,
+        [Parameter(Mandatory)][string]$CallerType,
+        [string]$CallerName
+    )
+    switch ($CallerType) {
+        'user' { $uri = 'https://graph.microsoft.com/v1.0/me?$select=id' }
+        'servicePrincipal' {
+            $clientId = [guid]::Empty
+            if (-not [guid]::TryParse($CallerName, [ref]$clientId) -or $clientId -eq [guid]::Empty) {
+                throw 'Cannot resolve the caller client ID. Supply an explicit stable -Slug.'
+            }
+            $uri = "https://graph.microsoft.com/v1.0/servicePrincipals(appId='$($clientId.ToString('D'))')?`$select=id"
+        }
+        default { throw "Unsupported Azure CLI caller type '$CallerType'. Supply an explicit stable -Slug." }
+    }
+    $caller = Invoke-LabAz -Arguments @(
+        'rest', '--subscription', "$SubscriptionId", '--method', 'get',
+        '--uri', $uri, '--resource', 'https://graph.microsoft.com/', '-o', 'json'
+    ) | ConvertFrom-Json
+    $objectId = [guid]::Empty
+    if (-not [guid]::TryParse([string]$caller.id, [ref]$objectId) -or $objectId -eq [guid]::Empty) {
+        throw 'Caller lookup did not return a valid object ID. Supply an explicit stable -Slug.'
+    }
+    return $objectId
+}
+
 function Invoke-LabAz {
     param([Parameter(Mandatory)][string[]]$Arguments)
     $output = & az @Arguments --only-show-errors

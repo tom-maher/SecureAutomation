@@ -3,7 +3,6 @@
 param(
     [Parameter(Mandatory)]
     [guid]$SubscriptionId,
-    [Parameter(Mandatory)]
     [ValidatePattern('^[a-z0-9]{4,12}$')]
     [string]$Slug,
     [string]$Location = 'uksouth',
@@ -21,6 +20,12 @@ $account = Invoke-LabAz -Arguments @('account', 'show', '--subscription', "$Subs
 if (-not $account.tenantId) {
     throw 'Sign in using az login before deploying.'
 }
+if (-not $PSBoundParameters.ContainsKey('Slug')) {
+    $callerObjectId = Get-LabCallerObjectId -SubscriptionId $SubscriptionId `
+        -CallerType $account.user.type -CallerName $account.user.name
+    $Slug = Get-LabSlug -SubscriptionId $SubscriptionId -TenantId $account.tenantId -CallerObjectId $callerObjectId
+}
+Write-Host "Lab slug: $Slug"
 $rdp = Get-LabRdpSource -Cidr $RdpSourceCidr
 Write-Host "RDP will be permitted from $rdp. Detection reflects your proxy/VPN egress; override if necessary."
 $stateDirectory = Join-Path $root '.lab'
@@ -63,6 +68,7 @@ try {
         Invoke-LabAz -Arguments $arguments
         return
     }
+    & "$PSScriptRoot\New-FunctionPackage.ps1" -SourceDirectory "$root\function" -DestinationPath $zip
     $result = Invoke-LabAz -Arguments ($arguments + @('-o', 'json')) | ConvertFrom-Json
     $lab = $result.properties.outputs.lab.value
     if (-not $lab.resourceGroupName) {
@@ -71,11 +77,10 @@ try {
     $outputsPath = Join-Path $stateDirectory "$Slug.outputs.json"
     $lab | ConvertTo-Json -Depth 10 | Set-Content $outputsPath -Encoding utf8
 
-    Compress-Archive -Path "$root\function\*" -DestinationPath $zip -Force
     Invoke-LabAz -Arguments @(
         'functionapp', 'deployment', 'source', 'config-zip',
         '--subscription', "$SubscriptionId", '--resource-group', $lab.resourceGroupName,
-        '--name', $lab.functionAppName, '--src', $zip, '-o', 'none'
+        '--name', $lab.functionAppName, '--src', $zip, '--build-remote', 'false', '-o', 'none'
     )
 
     $base = "https://management.azure.com/subscriptions/$SubscriptionId/resourceGroups/$($lab.resourceGroupName)/providers/Microsoft.Automation/automationAccounts/$($lab.automationAccountName)"
@@ -111,7 +116,6 @@ try {
             }
         }
         finally {
-            $armToken = $null
             if (Test-Path $bodyFile) { Remove-Item -LiteralPath $bodyFile }
         }
     }
@@ -119,6 +123,7 @@ try {
     Write-Host 'Next: run Grant-GraphPermissions.ps1. Logic App remains disabled until consent is granted.'
 }
 finally {
+    $armToken = $null
     if (Test-Path $parameterFile) { Remove-Item -LiteralPath $parameterFile }
     if (Test-Path $zip) { Remove-Item -LiteralPath $zip }
 }

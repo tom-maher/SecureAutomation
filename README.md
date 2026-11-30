@@ -2,7 +2,7 @@
 
 An idempotent Bicep + PowerShell lab for calling
 `GET https://graph.microsoft.com/v1.0/organization` without application secrets.
-Defaults: UK South, Windows Server 2022, Standard_B2s, Consumption Functions and
+Defaults: UK South, Windows Server 2022, Standard_B2s, Linux Flex Consumption Functions and
 Consumption Logic Apps. **Creating this lab incurs Azure charges.**
 
 ## Architecture
@@ -15,7 +15,7 @@ flowchart TB
     SN --> VM[Windows VM Standard_B2s + public IP]
     RG --> AUT[Automation + two PowerShell runbooks]
     RG --> LA[Consumption Logic App]
-    RG --> FN[PowerShell Function + Consumption plan + storage]
+    RG --> FN[PowerShell 7.6 Function + Flex Consumption plan + storage]
     RG --> MI[User-assigned managed identity]
     RG --> AI[Application Insights -log]
     AI --> LAW[Log Analytics -law]
@@ -41,7 +41,22 @@ inbound traffic follows NSG defaults. Nothing is opened to `0.0.0.0/0`.
 
 ### Names and identity support
 
-Use a unique, stable 4-12 character lowercase alphanumeric slug, e.g. `a19f23bc`.
+By default, the deployment script deterministically derives a 12-character slug:
+the first 12 lowercase hexadecimal characters of SHA-256 over the UTF-8 string
+`demo-lab:<subscription-guid>:<tenant-guid>:<caller-object-guid>` (all GUIDs in
+lowercase, hyphenated `D` format). The same caller, tenant and subscription always
+produce the same slug, regardless of location or workstation. Different callers
+in one subscription get separate labs, barring a truncated-hash collision.
+The script resolves the signed-in user or service principal's immutable object
+ID through Microsoft Graph using the selected subscription's Azure CLI identity,
+not a username or the Azure CLI application ID. Graph access failures stop
+deployment; there is no subscription-only fallback. Use `Get-LabSlug` from
+`scripts\Lab-Helpers.ps1` with all three IDs to calculate it without deploying.
+Shared service principals count as one caller: use distinct explicit slugs to
+separate their labs. Unsupported caller types also require an explicit slug.
+An explicit `-Slug` overrides the default and must be 4-12 lowercase alphanumeric
+characters and skips caller lookup. Retain your existing slug when updating an
+already deployed lab, including labs using the earlier subscription-only default.
 Resources follow `demo-lab-<slug>-<suffix>`:
 
 | Resource | Suffix | System identity | Shared UAMI |
@@ -62,8 +77,9 @@ Public IP, NIC, OS disk and Function hosting plan use `pip`, `nic`, `osdisk`
 and `plan`. Storage names cannot contain hyphens and have a 24-character limit:
 `demolab<first-four-slug-chars><deterministic-13-character-hash>`.
 VM computer names are truncated to the Windows 15-character limit.
-Function and storage names must be globally available; pick another slug if
-Azure reports a collision. Do not change the slug when updating an existing lab.
+Function and storage names must be globally available; supply a different
+explicit slug for a new lab if Azure reports a collision or to create additional
+labs in the same subscription. Do not change the slug when updating an existing lab.
 
 There are **four distinct managed identity service principals**: VM system,
 Automation system, Function system, and shared UAMI. Each receives Reader at
@@ -82,19 +98,28 @@ Logic Apps use that same UAMI, not a fifth principal.
   subscription Owner, or Contributor plus Role Based Access Control
   Administrator (or equivalent custom permissions).
 - Regional Standard_B2s capacity and two available B-series vCPUs. UK South
-  must also support the requested Automation and Windows Consumption offerings.
+  must also support the requested Automation and Linux Flex Consumption offerings.
+  Functions require FC1/Flex regional quota, not Windows Consumption Y1 quota.
   Subscription policy/quota can prevent deployment even if Bicep compiles.
 - For Graph grants, Privileged Role Administrator or Global Administrator
   with any required PIM activation, plus consent to delegated
   `Application.Read.All` and `AppRoleAssignment.ReadWrite.All`.
-- Outbound HTTPS to Azure, Microsoft Graph and PowerShell Gallery. The module
+- Outbound HTTPS to Azure, Microsoft Graph and the PowerShell package feed.
+  Function module bundling lets `Save-Module` use PowerShell's configured
+  repository defaults without registering or selecting a repository.
+  Packaging prints timestamped stages, working paths, per-module download
+  progress and elapsed times, ZIP creation, and staging cleanup. Run
+  `scripts\New-FunctionPackage.ps1` with `-Verbose` for detailed module download output.
+  The deployment workstation must have connectivity to those feeds. The VM
+  installer and Automation imports retain their existing Gallery URLs and
+  require Gallery connectivity from those Azure services. The module
   examples use the minimal `Az.Accounts` and `Microsoft.Graph.Authentication`
   modules, not the large Az/Graph meta-packages.
 
 Install the deployment-time Graph dependency explicitly:
 
 ```powershell
-Install-Module Microsoft.Graph.Authentication -RequiredVersion 2.25.0 -Scope CurrentUser -Repository PSGallery
+Install-Module Microsoft.Graph.Authentication -RequiredVersion 2.25.0 -Scope CurrentUser
 az login
 az bicep version
 ```
@@ -106,7 +131,12 @@ change the Azure CLI's global default subscription.
 
 ```powershell
 $subscription = '<subscription-guid>'
-$slug = 'a19f23bc' # choose once, preserve for updates
+. .\scripts\Lab-Helpers.ps1
+$account = Invoke-LabAz -Arguments @('account', 'show', '--subscription', $subscription, '-o', 'json') | ConvertFrom-Json
+$caller = Get-LabCallerObjectId -SubscriptionId $subscription `
+    -CallerType $account.user.type -CallerName $account.user.name
+$slug = Get-LabSlug -SubscriptionId $subscription -TenantId $account.tenantId -CallerObjectId $caller
+# For an existing lab, use its original slug instead of calculating a new one.
 $password = Read-Host 'Windows VM administrator password' -AsSecureString
 
 # Preview changes first. This calls Azure what-if but creates no lab resources.
@@ -121,6 +151,11 @@ $password = Read-Host 'Windows VM administrator password' -AsSecureString
 .\scripts\Grant-GraphPermissions.ps1 -OutputsPath ".\.lab\$slug.outputs.json"
 $lab = Get-Content ".\.lab\$slug.outputs.json" -Raw | ConvertFrom-Json
 ```
+
+For a new lab, you can also omit `-Slug` from deployment: the script calculates
+and prints it automatically. Interactive users must be permitted to read their
+own Graph profile; service principals must be permitted to read their own
+service principal object. If directory access is restricted, supply `-Slug`.
 
 `Deploy-Lab.ps1` detects public IPv4 through `https://api.ipify.org` and permits
 only that `/32` for RDP. This is the deployment workstation's proxy/VPN/NAT
@@ -144,6 +179,40 @@ Deployment outputs are saved in ignored `.lab\<slug>.outputs.json`. Treat
 tenant IDs and organization results as lab data and do not publish them.
 The Logic App starts **disabled**, so it cannot repeatedly fail before consent.
 The Function and runbooks are on-demand; the deployment does not execute them.
+
+### Flex Consumption hosting
+
+The Function uses Linux **FC1 / FlexConsumption**, PowerShell **7.6**, 2048 MB
+instances, a maximum scale-out of 40 instances and no always-ready instances.
+This follows the working exported Flex template rather than the previous
+Windows **Y1 / Dynamic** configuration. FC1 and Y1 are different hosting/quota
+models; successful FC1 deployment does not resolve a Y1 quota discrepancy.
+
+Flex stores deployment packages in the private `function-packages` blob
+container in the lab storage account. `functionAppConfig` specifies the runtime,
+deployment storage and scaling. Legacy `WEBSITE_RUN_FROM_PACKAGE`,
+`WEBSITE_CONTENT*` and `FUNCTIONS_WORKER_RUNTIME` settings are not used.
+The deployment connection string is an app setting and is never an output.
+The two managed identities and existing Reader/Graph permissions are unchanged.
+
+Before creating/updating Azure resources, the deployment builds a ZIP with
+`host.json` at its root and modules in `Modules\<name>\<version>`. It downloads
+the versions listed in `function\requirements.psd1` from the proxy feed using
+a temporary PowerShellGet repository, then removes the repository and staging
+files. PowerShellGet (`Register-PSRepository`, `Save-Module`) must be available
+locally. A download failure stops deployment rather than uploading incomplete
+code. What-if does not download modules or create a package.
+
+Use an up-to-date Azure CLI: `az functionapp deployment source config-zip`
+routes Flex code packages through OneDeploy. Remote build is explicitly disabled
+because the package already includes its PowerShell modules.
+
+**Existing Y1 deployments:** switching Windows Consumption to Linux Flex is
+not an in-place plan/SKU update. If the earlier preflight failed before the
+plan/app were created, rerun with the same slug. If a Y1 plan or Windows Function
+app already exists, stop and plan its explicit replacement before deploying
+this template; replacement changes the Function's system principal, so rerun
+Graph consent afterward. This script never deletes existing resources to migrate.
 
 ### Out-of-band admin consent
 
@@ -266,8 +335,10 @@ try {
 finally { $plainKey = $null }
 ```
 
-Managed dependencies install the same minimal Azure and Graph modules on
-first startup (Gallery connectivity is required; cold start can take minutes).
+Flex does not support PowerShell managed dependencies. Deployment bundles the
+same minimal Azure and Graph modules from the proxy feed; startup performs no
+Gallery module downloads. `requirements.psd1` is the packaging version manifest,
+and `host.json` explicitly disables managed dependencies.
 The REST handler itself does not need Graph SDK modules. `profile.ps1` disables
 inherited Azure contexts. Function host telemetry uses the UAMI through
 `APPLICATIONINSIGHTS_AUTHENTICATION_STRING`; local/key ingestion is disabled
@@ -292,13 +363,16 @@ identity/platform combinations, audience and identity selection, RDP detection
 and rejection, paginated consent idempotency, and Function success/failure.
 It also verifies that asynchronous Automation operations are awaited.
 Module-example tests check both SDK identity selectors and context cleanup.
+Packaging tests check ZIP root layout, pinned module versions, proxy selection
+and repository/staging cleanup on both success and download failure.
 Offline checks do **not** certify Azure quota, regional availability,
 module import completion, token issuance or actual Graph permissions.
 Bicep compilation and the offline test suite passed during implementation.
-Live Azure/Entra deployment was not performed. Package-download verification
-from the authoring workstation was blocked by PowerShell Gallery/CDN TLS
-handshake failures; verify Gallery connectivity from the deployment targets
-before relying on automated module installation. TLS verification is not bypassed.
+Live Azure/Entra deployment and proxy-feed downloads were not performed during
+the Flex migration. Package behavior is tested with mocked module downloads.
+Verify proxy connectivity on the deployment workstation and Gallery connectivity
+from the VM/Automation services before relying on module installation.
+TLS verification is not bypassed.
 
 After deploying, verify:
 
@@ -358,4 +432,5 @@ deletes resources or creates Entra users/app registrations.
 - [Automation user identity and native token endpoint](https://learn.microsoft.com/azure/automation/add-user-assigned-identity)
 - [Logic Apps managed identity HTTP authentication](https://learn.microsoft.com/azure/logic-apps/authenticate-with-managed-identity)
 - [Functions PowerShell dependency management](https://learn.microsoft.com/azure/azure-functions/functions-reference-powershell#dependency-management)
+- [Flex Consumption configuration and code deployment](https://learn.microsoft.com/azure/azure-functions/flex-consumption-how-to?pivots=programming-language-powershell)
 - [Application Insights Entra authentication and RBAC](https://learn.microsoft.com/azure/azure-monitor/app/azure-ad-authentication)

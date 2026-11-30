@@ -1,3 +1,28 @@
+POWERPOINT PRESENTATION REQUIREMENTS
+Please help me to create a PowerPoint presentation to accompany a workshop I will be running to educate my customers on securing automation on the Azure Platform. The workshop will be 90mins a day over 4 days and will cover the following topics:
+
+1) Using an Azure Virtual Machine running Windows Server to authenticate using a) a secret, b a certificate and c) managed identities (system and user-assigned) to access resources (Azure Resource Manager/ARM and Graph).
+2) Using an Azure Automation Account to authenticate using managed identities (system and user-assigned) to access resources (Azure Resource Manager/ARM and Graph).
+3) Using an Azure Logic App to authenticate using managed identities (user-assigned) to access resources (Azure Resource Manager/ARM and Graph).
+4) Using an Azure Function App to authenticate using managed identities (system and user-assigned) to access resources (Azure Resource Manager/ARM and Graph).
+
+The key focus is not just automation but securely authenticating to resources. The focus is the Azure platform but please include references to non-Microsoft platorms (AWS workload identity federation is a good example use-case). Please also include references to automating hybrid workflows (e.g. Active Directory auth).
+
+I would like to use the resources below as references but use your discretion:
+
+ - https://microsoft.sharepoint.com/:p:/r/sites/presentations/_layouts/15/Doc.aspx?sourcedoc=%7B028B794E-0E15-478A-8950-BF4B80B72318%7D&file=BRK3249.pptx&action=edit&mobileredirect=true&DefaultItemOpen=1&ct=1795795232249&wdOrigin=OFFICECOM-WEB.MAIN.SEARCH&cid=f58be785-cc9e-478b-9c43-fb5a9eca4105&wdPreviousSessionSrc=unknown&wdPreviousSession=2d423c42-7add-4d2d-8e5a-069f2f59efc0&share=cQpOeYsCFQ6KR4lQv0uAtyMYEgUDPrpEorwok5COiNSpoRwN-Q (review this but note it is out of date so please update)
+
+ - https://learn.microsoft.com/en-us/entra/identity/managed-identities-azure-resources/how-to-use-vm-token
+ - https://learn.microsoft.com/en-us/azure/automation/add-user-assigned-identity
+ - https://learn.microsoft.com/en-us/azure/logic-apps/authenticate-with-managed-identity?tabs=consumption
+ - https://learn.microsoft.com/en-us/azure/app-service/overview-managed-identity?tabs=portal%2Chttp
+ - https://learn.microsoft.com/en-us/azure/app-service/app-service-hybrid-connections?tabs=windows
+
+The lab will be supported by hands-on demos and has been built by GutHub Copilot using the instructions below.
+
+Please use the Microsoft Security branding template as the style guide.
+
+LAB INSTRUCTIONS
 Please help me to achieve the following goals to build a demo/lab environment:
 
 1) Azure resources comprising the following:
